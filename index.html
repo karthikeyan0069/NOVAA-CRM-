@@ -104,24 +104,132 @@ let cloudClient=null,cloudUser=null,cloudTimer=null,cloudBusy=false;
 const NOVAA_SUPABASE_URL='https://solsidvrcizquwgdbpwd.supabase.co';
 const NOVAA_SUPABASE_KEY='sb_publishable_oSKGSV06dTf2hX6Y9Eh-9A_Z-9seCBA';
 function cloudConfig(){return {url:NOVAA_SUPABASE_URL,key:NOVAA_SUPABASE_KEY}}
-function initCloud(){const c=cloudConfig();if(!window.supabase){showAuthGate(true);return}if(!c.url||!c.key){showAuthGate(true);syncAuthConfigFields();return}try{cloudClient=window.supabase.createClient(c.url,c.key,{auth:{flowType:'pkce',detectSessionInUrl:true,persistSession:true,autoRefreshToken:true}});cloudClient.auth.getSession().then(({data,error})=>{if(error)console.error(error);cloudUser=data.session?.user||null;updateCloudStatus();showAuthGate(!cloudUser);if(cloudUser)cloudPullOnLogin()});cloudClient.auth.onAuthStateChange((event,session)=>{cloudUser=session?.user||null;updateCloudStatus();showAuthGate(!cloudUser);if(event==='SIGNED_IN'&&cloudUser)cloudPullOnLogin()})}catch(e){console.error('Cloud init failed',e);showAuthGate(true)}}
-function updateCloudStatus(message){const el=document.getElementById('cloudStatus');if(!el)return;el.textContent=message||(cloudUser?'Connected as '+cloudUser.email+' · Cloud sync ready':(cloudClient?'Connected to Supabase · Please login':'Cloud is not connected. Your current browser data remains safe.'))}
-function saveCloudConfig(){const u=(document.getElementById('sbUrl')?.value||'').trim(),k=(document.getElementById('sbKey')?.value||'').trim();if(!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(u)||!k){alert('Enter a valid Supabase Project URL and publishable / anon key.');return}localStorage.setItem('novaa_sb_url',u);localStorage.setItem('novaa_sb_key',k);cloudClient=null;cloudUser=null;initCloud();updateCloudStatus('Supabase connection saved. Login with your account.');toast('Cloud connection saved')}
+
+let cloudLoadedUserId=null,cloudPollTimer=null,cloudReady=false,cloudPullBusy=false;
+const CRM_COLLECTIONS=Object.keys(config);
+function initCloud(){
+ const c=cloudConfig();
+ if(!window.supabase){showAuthGate(true);return}
+ try{
+  cloudClient=window.supabase.createClient(c.url,c.key,{auth:{flowType:'pkce',detectSessionInUrl:true,persistSession:true,autoRefreshToken:true}});
+  cloudClient.auth.getSession().then(({data,error})=>{
+   if(error)throw error;
+   cloudUser=data.session?.user||null;
+   updateCloudStatus();
+   showAuthGate(!cloudUser);
+   if(cloudUser)cloudPullOnLogin();
+  }).catch(e=>{console.error(e);updateCloudStatus('Cloud connection error')});
+  cloudClient.auth.onAuthStateChange((event,session)=>{
+   cloudUser=session?.user||null;
+   updateCloudStatus();
+   showAuthGate(!cloudUser);
+   if(event==='SIGNED_IN'&&cloudUser)cloudPullOnLogin();
+   if(event==='SIGNED_OUT'){cloudLoadedUserId=null;cloudReady=false;clearInterval(cloudPollTimer)}
+  });
+ }catch(e){console.error('Cloud init failed',e);showAuthGate(true)}
+}
+function updateCloudStatus(message){
+ const el=document.getElementById('cloudStatus');
+ if(!el)return;
+ el.textContent=message||(cloudUser?'Signed in as '+cloudUser.email+' · Automatic cloud sync enabled':(cloudClient?'Supabase connected · Please login':'Cloud connection unavailable'));
+}
+function saveCloudConfig(){toast('Cloud connection is configured securely for this NOVAA CRM deployment.')}
 let authMode='login';
-function showAuthGate(show=true){const gate=document.getElementById('authGate'),app=document.getElementById('crmApp');if(gate)gate.hidden=!show;if(app)app.classList.toggle('auth-locked',show);if(show)syncAuthConfigFields()}
-function syncAuthConfigFields(){const wrap=document.getElementById('authConfig');if(wrap)wrap.style.display='block'}
+function showAuthGate(show=true){const gate=document.getElementById('authGate'),app=document.getElementById('crmApp');if(gate)gate.hidden=!show;if(app)app.classList.toggle('auth-locked',show)}
 function authMessage(msg,isError=false){const e=document.getElementById('authError');if(!e)return;e.textContent=msg;e.style.display=msg?'block':'none';e.style.background=isError?'#482323':'#243b2d';e.style.color=isError?'#ffb8b8':'#baf2ca';e.style.borderColor=isError?'#804444':'#426c50'}
-function authSaveConfig(){authMessage('Cloud connection is already configured in this app.')}
+function authSaveConfig(){authMessage('Cloud connection is already configured.')}
 function authToggleMode(){authMode=authMode==='login'?'signup':'login';document.getElementById('authTitle').textContent=authMode==='login'?'Welcome back':'Create your NOVAA account';document.getElementById('authSubtitle').textContent=authMode==='login'?'Sign in to access your NOVAA CRM workspace.':'Create your secure account to access your CRM from your devices.';document.getElementById('authSubmit').textContent=authMode==='login'?'Login':'Create account';document.getElementById('authToggle').textContent=authMode==='login'?'Create account':'Back to login';document.getElementById('authPassword').autocomplete=authMode==='login'?'current-password':'new-password';authMessage('')}
-async function ensureCloudClient(){if(!cloudClient){authMessage('Connect Supabase first using the fields above.',true);return false}return true}
-async function authSubmit(){if(!await ensureCloudClient())return;const email=(document.getElementById('authEmail').value||'').trim(),password=document.getElementById('authPassword').value||'';if(!email||!password){authMessage('Enter your email and password.',true);return}const btn=document.getElementById('authSubmit');btn.disabled=true;btn.textContent=authMode==='login'?'Signing in…':'Creating account…';try{if(authMode==='login'){const {error}=await cloudClient.auth.signInWithPassword({email,password});if(error)throw error;authMessage('Login successful. Loading your CRM…')}else{const redirectTo=window.location.origin+window.location.pathname;const {data,error}=await cloudClient.auth.signUp({email,password,options:{emailRedirectTo:redirectTo}});if(error)throw error;if(!data.session){authMessage('Account created. Check your email and confirm it. The link will return to this CRM login screen.');authMode='login';document.getElementById('authTitle').textContent='Check your email';document.getElementById('authSubtitle').textContent='After confirmation, return here and login.';document.getElementById('authSubmit').textContent='Login';document.getElementById('authToggle').textContent='Create account'}else{authMessage('Account created. Loading your CRM…')}}}catch(e){authMessage(e.message||'Authentication failed.',true)}finally{btn.disabled=false;if(authMode==='login')btn.textContent='Login';else btn.textContent='Create account'}}
+async function ensureCloudClient(){if(!cloudClient){authMessage('Cloud connection unavailable. Refresh the page and try again.',true);return false}return true}
+async function authSubmit(){
+ if(!await ensureCloudClient())return;
+ const email=(document.getElementById('authEmail').value||'').trim(),password=document.getElementById('authPassword').value||'';
+ if(!email||!password){authMessage('Enter your email and password.',true);return}
+ const btn=document.getElementById('authSubmit');btn.disabled=true;btn.textContent=authMode==='login'?'Signing in…':'Creating account…';
+ try{
+  if(authMode==='login'){const {error}=await cloudClient.auth.signInWithPassword({email,password});if(error)throw error;authMessage('Login successful. Loading your CRM…')}
+  else{const redirectTo=window.location.origin+window.location.pathname;const {data,error}=await cloudClient.auth.signUp({email,password,options:{emailRedirectTo:redirectTo}});if(error)throw error;if(!data.session){authMessage('Account created. Check your email and confirm it, then login here.');authMode='login';document.getElementById('authTitle').textContent='Check your email';document.getElementById('authSubtitle').textContent='After confirmation, return here and login.';document.getElementById('authSubmit').textContent='Login';document.getElementById('authToggle').textContent='Create account'}else authMessage('Account created. Loading your CRM…')}
+ }catch(e){authMessage(e.message||'Authentication failed.',true)}
+ finally{btn.disabled=false;if(authMode==='login')btn.textContent='Login';else btn.textContent='Create account'}
+}
 async function authForgotPassword(){if(!await ensureCloudClient())return;const email=(document.getElementById('authEmail').value||'').trim();if(!email){authMessage('Enter your email address first.',true);return}const {error}=await cloudClient.auth.resetPasswordForEmail(email,{redirectTo:window.location.origin+window.location.pathname});authMessage(error?error.message:'Password reset email sent. Check your inbox.',!!error)}
 async function authResendConfirmation(){if(!await ensureCloudClient())return;const email=(document.getElementById('authEmail').value||'').trim();if(!email){authMessage('Enter your email address first.',true);return}const {error}=await cloudClient.auth.resend({type:'signup',email,options:{emailRedirectTo:window.location.origin+window.location.pathname}});authMessage(error?error.message:'Confirmation email sent again. Check your inbox.',!!error)}
-async function cloudSignOut(){if(!cloudClient||!cloudUser)return;const {error}=await cloudClient.auth.signOut();if(error)alert(error.message);else{cloudUser=null;updateCloudStatus('Logged out.');showAuthGate(true);toast('Logged out')}}
-async function cloudPullOnLogin(){if(!cloudClient||!cloudUser)return;const {data,error}=await cloudClient.from('novaa_crm_data').select('data,updated_at').eq('user_id',cloudUser.id).maybeSingle();if(error){updateCloudStatus('Cloud table not ready: '+error.message);return}if(!data){const ok=confirm('No cloud backup exists for this account. Upload the CRM data currently in this browser to your cloud account?');if(ok)await cloudPush();else updateCloudStatus('Logged in. Local data kept; no cloud migration performed.');return}const localHasData=Object.values(db).some(v=>Array.isArray(v)&&v.length);const useCloud=confirm('Cloud backup found (updated '+new Date(data.updated_at).toLocaleString()+'). OK = load cloud data into this browser. Cancel = keep local data and do not overwrite either copy.');if(useCloud){const remote=data.data||{};['leads','clients','followups','projects','quotations','tasks','invoices','payments'].forEach(k=>db[k]=Array.isArray(remote[k])?remote[k]:[]);localStorage.setItem('novaa_crm_v1',JSON.stringify(db));render();updateCloudStatus('Cloud data loaded successfully.');toast('Cloud data loaded')}else updateCloudStatus(localHasData?'Local data kept; cloud data was not changed.':'Cloud data left untouched.')}
-async function cloudPush(){if(!cloudClient||!cloudUser){alert('Connect Supabase and login first.');return}if(cloudBusy)return;cloudBusy=true;updateCloudStatus('Syncing to cloud…');const payload={user_id:cloudUser.id,data:db,updated_at:new Date().toISOString()};const {error}=await cloudClient.from('novaa_crm_data').upsert(payload,{onConflict:'user_id'});cloudBusy=false;if(error){updateCloudStatus('Sync failed: '+error.message);alert('Cloud sync failed: '+error.message);return}updateCloudStatus('All changes synced · '+new Date().toLocaleTimeString());}
+async function cloudSignOut(){if(!cloudClient||!cloudUser)return;const {error}=await cloudClient.auth.signOut();if(error)alert(error.message);else{cloudUser=null;cloudReady=false;cloudLoadedUserId=null;clearInterval(cloudPollTimer);updateCloudStatus('Logged out.');showAuthGate(true);toast('Logged out')}}
+function hasLocalCRMData(data=db){return CRM_COLLECTIONS.some(k=>Array.isArray(data[k])&&data[k].length>0)}
+function mergeCRMData(localData,remoteData){
+ const merged={...localData};
+ CRM_COLLECTIONS.forEach(k=>{
+  const local=Array.isArray(localData[k])?localData[k]:[];
+  const remote=Array.isArray(remoteData?.[k])?remoteData[k]:[];
+  const byId=new Map();
+  // Cloud version wins for duplicate IDs; local-only records are retained.
+  local.forEach((r,i)=>byId.set(r.id||('__local_'+k+'_'+i),r));
+  remote.forEach((r,i)=>byId.set(r.id||('__remote_'+k+'_'+i),r));
+  merged[k]=Array.from(byId.values());
+ });
+ return merged;
+}
+function crmDataEqual(a,b){return JSON.stringify(a)===JSON.stringify(b)}
+async function cloudPullOnLogin(){
+ if(!cloudClient||!cloudUser||cloudPullBusy||cloudLoadedUserId===cloudUser.id)return;
+ cloudPullBusy=true;cloudReady=false;updateCloudStatus('Loading cloud records…');
+ try{
+  const {data,error}=await cloudClient.from('novaa_crm_data').select('data,updated_at').eq('user_id',cloudUser.id).maybeSingle();
+  if(error)throw error;
+  const localSnapshot=JSON.parse(JSON.stringify(db));
+  if(!data){
+   // First sign-in on a new cloud account: upload this browser's existing records automatically.
+   await cloudPush(true);
+   cloudLoadedUserId=cloudUser.id;
+   updateCloudStatus('First cloud backup created · Automatic sync enabled');
+  }else{
+   const remote=data.data||{};
+   db=mergeCRMData(localSnapshot,remote);
+   localStorage.setItem('novaa_crm_v1',JSON.stringify(db));
+   render();
+   cloudReady=true;
+   cloudLoadedUserId=cloudUser.id;
+   if(!crmDataEqual(db,remote))await cloudPush(true);
+   updateCloudStatus('Cloud data loaded · Automatic sync enabled');
+   toast('CRM synced across your devices');
+  }
+  cloudReady=true;
+  clearInterval(cloudPollTimer);
+  cloudPollTimer=setInterval(cloudPullLatest,12000);
+ }catch(e){cloudReady=false;updateCloudStatus('Cloud sync error: '+e.message);console.error('Cloud load failed',e)}
+ finally{cloudPullBusy=false}
+}
+async function cloudPullLatest(){
+ if(!cloudClient||!cloudUser||!cloudReady||cloudBusy||cloudTimer||cloudPullBusy)return;
+ cloudPullBusy=true;
+ try{
+  const {data,error}=await cloudClient.from('novaa_crm_data').select('data,updated_at').eq('user_id',cloudUser.id).maybeSingle();
+  if(error)throw error;if(!data?.data)return;
+  const merged=mergeCRMData(db,data.data);
+  if(!crmDataEqual(merged,db)){
+   db=merged;localStorage.setItem('novaa_crm_v1',JSON.stringify(db));render();
+   if(!crmDataEqual(merged,data.data))await cloudPush(true);
+   updateCloudStatus('Latest changes received · '+new Date().toLocaleTimeString());
+  }
+ }catch(e){console.error('Cloud refresh failed',e);updateCloudStatus('Cloud refresh issue · retrying')}
+ finally{cloudPullBusy=false}
+}
+async function cloudPush(silent=false){
+ if(!cloudClient||!cloudUser)return;
+ if(cloudBusy)return;
+ cloudBusy=true;updateCloudStatus('Saving changes to cloud…');
+ try{
+  const payload={user_id:cloudUser.id,data:db,updated_at:new Date().toISOString()};
+  const {error}=await cloudClient.from('novaa_crm_data').upsert(payload,{onConflict:'user_id'});
+  if(error)throw error;
+  updateCloudStatus('All changes synced ✓ · '+new Date().toLocaleTimeString());
+ }catch(e){updateCloudStatus('Cloud sync failed · '+e.message);console.error('Cloud save failed',e);if(!silent)toast('Cloud sync failed. Check your connection.')}
+ finally{cloudBusy=false}
+}
 function cloudSyncNow(){cloudPush()}
-function persist(){localStorage.setItem('novaa_crm_v1',JSON.stringify(db));if(cloudUser&&cloudClient){clearTimeout(cloudTimer);cloudTimer=setTimeout(()=>cloudPush(),900)}}
+function persist(){
+ localStorage.setItem('novaa_crm_v1',JSON.stringify(db));
+ if(cloudUser&&cloudClient&&cloudReady){clearTimeout(cloudTimer);cloudTimer=setTimeout(()=>{cloudTimer=null;cloudPush(true)},650)}
+}
 
 function esc(v=''){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function money(v){return '₹'+Number(v||0).toLocaleString('en-IN');}
@@ -136,7 +244,7 @@ function addBtn(type){return `<button class="btn" onclick="openModal('${type}')"
 function dashboard(){let active=db.projects.filter(x=>!['Completed','Cancelled'].includes(x.status)).length, open=db.leads.filter(x=>!['Won','Lost'].includes(x.status)).length, clients=db.clients.length, tasks=db.tasks.filter(x=>x.status!=='Completed').length;let latest=[...db.leads].slice(-5).reverse();let todayStr=new Date().toISOString().slice(0,10);let due=[...db.followups.filter(x=>x.status!=='Completed'&&x.date&&x.date<=todayStr),...db.tasks.filter(x=>x.status!=='Completed'&&x.due&&x.due<=todayStr).map(x=>({...x,title:x.title,date:x.due,type:'Task'}))].sort((a,b)=>(a.date||'').localeCompare(b.date||''));return pageHead('Business Dashboard','Your NOVAA workspace at a glance.',`<button class="btn" onclick="openModal('leads')">＋ Add lead</button>`)+`<div class="grid stats">${stat('OPEN LEADS',open,'◉')}${stat('TOTAL CLIENTS',clients,'♙')}${stat('ACTIVE PROJECTS',active,'▤')}${stat('PENDING TASKS',tasks,'✓')}${stat('RECEIVED PAYMENTS',money(db.payments.filter(p=>p.status==='Received').reduce((a,p)=>a+Number(p.amount||0),0)),'₹')}${stat('OUTSTANDING',money(db.invoices.reduce((a,x)=>a+Math.max(0,invoiceTotal(x)-invoicePaid(x)),0)),'↗')}</div><div class="grid two"><div class="card"><div class="section-title"><h3>Recent leads</h3><button class="btn secondary small" onclick="setPage('leads')">View all</button></div>${tableFor('leads',latest)}</div><div class="card"><div class="section-title"><h3>Quick actions</h3><span class="kpi">WORKSPACE</span></div><div class="quick"><button onclick="openModal('leads')">＋ New lead</button><button onclick="openModal('clients')">＋ New client</button><button onclick="openModal('projects')">＋ New project</button><button onclick="openModal('tasks')">＋ New task</button><button onclick="openModal('followups')">＋ Follow-up</button></div><div style="height:20px"></div><div class="section-title"><h3>Project pipeline</h3></div>${['Planning','In Progress','Review','Completed'].map(s=>{let n=db.projects.filter(p=>p.status===s).length;return `<div class="barrow"><span>${s}</span><div class="bar"><i style="width:${Math.min(100,n*20)}%"></i></div><b>${n}</b></div>`}).join('')}</div></div><div class="grid two" style="margin-top:14px"><div class="card"><div class="section-title"><h3>Upcoming follow-ups</h3><button class="btn secondary small" onclick="setPage('followups')">Manage</button></div>${tableFor('followups',db.followups.filter(f=>f.status!=='Completed').sort((a,b)=>(a.date||'').localeCompare(b.date||'')).slice(0,5))}</div><div class="card"><div class="section-title"><h3>Due today / overdue</h3><button class="btn secondary small" onclick="enableReminders()">Enable alerts</button></div>${due.length?due.slice(0,6).map(d=>`<div class="reminder"><b>${esc(d.title||'Follow-up')}</b><div class="muted">${esc(d.date)} · ${esc(d.type||'Reminder')}</div></div>`).join(''):`<div class="empty">Nothing due today. Nice work!</div>`}</div></div>`}
 function listPage(type){let q=($('#search')?.value||'').toLowerCase();let rows=db[type].filter(r=>Object.values(r).join(' ').toLowerCase().includes(q));return pageHead(config[type].title,`Manage your ${config[type].title.toLowerCase()} in one place.`,addBtn(type))+`<div class="card"><div class="toolbar"><input id="search" class="field search" placeholder="Search ${config[type].title.toLowerCase()}..." oninput="refreshTable('${type}')" value="${esc(q)}"><button class="btn secondary" onclick="exportCSV('${type}')">Export CSV</button></div><div id="tablearea">${tableFor(type,rows)}</div></div>`}
 function reports(){let won=db.leads.filter(x=>x.status==='Won').length, lost=db.leads.filter(x=>x.status==='Lost').length, total=db.leads.length, rate=total?Math.round(won/total*100):0;let pipeline=db.projects.reduce((s,p)=>s+Number(p.budget||0),0);return pageHead('Reports & Analytics','A simple view of your sales and delivery performance.')+`<div class="grid stats">${stat('TOTAL LEADS',total,'◉')}${stat('WON LEADS',won,'✓')}${stat('CONVERSION RATE',rate+'%','↗')}${stat('PROJECT PIPELINE',money(pipeline),'₹')}</div><div class="grid two"><div class="card"><h3>Lead outcomes</h3>${[['New',db.leads.filter(x=>x.status==='New').length],['Contacted',db.leads.filter(x=>x.status==='Contacted').length],['Qualified',db.leads.filter(x=>x.status==='Qualified').length],['Won',won],['Lost',lost]].map(([s,n])=>`<div class="barrow"><span>${s}</span><div class="bar"><i style="width:${total? n/total*100:0}%"></i></div><b>${n}</b></div>`).join('')}</div><div class="card"><h3>Project status</h3>${['Planning','In Progress','Review','On Hold','Completed'].map(s=>{let n=db.projects.filter(p=>p.status===s).length;return `<div class="barrow"><span>${s}</span><div class="bar"><i style="width:${db.projects.length?n/db.projects.length*100:0}%"></i></div><b>${n}</b></div>`}).join('')}</div></div>`}
-function settings(){return pageHead('Settings & Backup','Manage your NOVAA workspace, cloud connection and data backups.')+`<div class="grid settingsgrid"><div class="card"><h3>Cloud sync & account</h3><p class="muted">Connect your own Supabase project to securely sync CRM data across your devices.</p><div id="cloudStatus" class="note">Cloud is not connected. Your current browser data remains safe.</div><div style="height:10px"></div><label>Supabase Project URL</label><input id="sbUrl" type="url" placeholder="https://your-project.supabase.co" value="${esc(localStorage.getItem('novaa_sb_url')||'')}"><div style="height:8px"></div><label>Supabase Publishable / anon key</label><input id="sbKey" type="password" placeholder="Paste publishable (anon) key" value="${esc(localStorage.getItem('novaa_sb_key')||'')}"><div class="quick" style="margin-top:10px"><button class="btn" onclick="saveCloudConfig()">Save connection</button><button class="btn secondary" onclick="showAuthGate(true)">Login</button><button class="btn secondary" onclick="showAuthGate(true);authToggleMode()">Create account</button></div><div class="quick" style="margin-top:8px"><button class="btn secondary" onclick="cloudSyncNow()">Sync now</button><button class="btn danger" onclick="cloudSignOut()">Logout</button></div><p class="muted" style="font-size:12px;margin-top:10px">Use only the Supabase Project URL and publishable / anon key. Never paste a service_role key or database password here.</p></div><div class="card"><h3>Business identity</h3><p class="muted">NOVAA Digital Hub</p><p>Innovate. Automate. Elevate.</p><div class="note">Single-user workspace. Browser notifications can remind you about due follow-ups and tasks. Cloud login and sync still need a Supabase project connection.</div><div style="height:12px"></div><button class="btn secondary small" onclick="enableReminders()">Enable browser reminders</button></div><div class="card"><h3>WhatsApp quick actions</h3><p class="muted">Open a WhatsApp chat with a pre-filled message for a lead or client. You review and press Send in WhatsApp.</p><div class="note">This uses the official click-to-chat link. It does not send messages automatically and does not require an API key. For quotation PDFs, generate the PDF first, then attach it manually in WhatsApp.</div><div style="height:12px"></div><button class="btn secondary small" onclick="openWhatsApp('919787823444','Hi, this is a WhatsApp integration test from NOVAA CRM.')">Test WhatsApp link</button></div><div class="card"><h3>Data backup</h3><p class="muted">Export a complete JSON backup or restore a previous backup.</p><div class="quick"><button onclick="backup()">Download backup</button><button onclick="$('#restoreFile').click()">Restore backup</button><input id="restoreFile" type="file" accept="application/json" class="hide" onchange="restore(event)"></div></div><div class="card"><h3>Data overview</h3>${Object.keys(config).map(k=>`<div class="barrow"><span>${config[k].title}</span><div class="bar"><i style="width:${Math.min(100,db[k].length*5)}%"></i></div><b>${db[k].length}</b></div>`).join('')}</div><div class="card"><h3>Danger zone</h3><p class="muted">Permanently clear all CRM records saved in this browser.</p><button class="btn danger" onclick="clearAll()">Clear all CRM data</button></div></div>`}
+function settings(){return pageHead('Settings & Backup','Manage your NOVAA workspace, automatic cloud sync and data backups.')+`<div class="grid settingsgrid"><div class="card"><h3>Cloud sync & account</h3><p class="muted">Your NOVAA CRM is connected to its Supabase cloud project. Changes are saved automatically and shared across your signed-in devices.</p><div id="cloudStatus" class="note">Checking cloud connection…</div><div class="quick" style="margin-top:10px"><button class="btn secondary" onclick="cloudSyncNow()">Sync now</button><button class="btn danger" onclick="cloudSignOut()">Logout</button></div><p class="muted" style="font-size:12px;margin-top:10px">Automatic sync runs after each change. Other devices are checked for updates in the background. No URL or key entry is required.</p></div><div class="card"><h3>Business identity</h3><p class="muted">NOVAA Digital Hub</p><p>Innovate. Automate. Elevate.</p><div class="note">Single-user workspace. Browser notifications can remind you about due follow-ups and tasks. Your cloud records are private to your signed-in account.</div><div style="height:12px"></div><button class="btn secondary small" onclick="enableReminders()">Enable browser reminders</button></div><div class="card"><h3>WhatsApp quick actions</h3><p class="muted">Open a WhatsApp chat with a pre-filled message for a lead or client. You review and press Send in WhatsApp.</p><div class="note">This uses the official click-to-chat link. It does not send messages automatically and does not require an API key. For quotation PDFs, generate the PDF first, then attach it manually in WhatsApp.</div><div style="height:12px"></div><button class="btn secondary small" onclick="openWhatsApp('919787823444','Hi, this is a WhatsApp integration test from NOVAA CRM.')">Test WhatsApp link</button></div><div class="card"><h3>Data backup</h3><p class="muted">Export a complete JSON backup or restore a previous backup.</p><div class="quick"><button onclick="backup()">Download backup</button><button onclick="$('#restoreFile').click()">Restore backup</button><input id="restoreFile" type="file" accept="application/json" class="hide" onchange="restore(event)"></div></div><div class="card"><h3>Data overview</h3>${Object.keys(config).map(k=>`<div class="barrow"><span>${config[k].title}</span><div class="bar"><i style="width:${Math.min(100,db[k].length*5)}%"></i></div><b>${db[k].length}</b></div>`).join('')}</div><div class="card"><h3>Danger zone</h3><p class="muted">Permanently clear all CRM records from your cloud account and this browser.</p><button class="btn danger" onclick="clearAll()">Clear all CRM data</button></div></div>`}
 function render(){let c=$('#content');c.innerHTML=current==='dashboard'?dashboard():current==='reports'?reports():current==='settings'?settings():current==='clientprofile'?clientProfile():listPage(current)}
 
 
@@ -151,9 +259,37 @@ function convertLead(id){let lead=db.leads.find(x=>x.id===id);if(!lead)return;le
 function enableReminders(){if(!('Notification'in window)){alert('Browser notifications are not supported in this browser.');return}Notification.requestPermission().then(v=>{if(v==='granted'){localStorage.setItem('novaa_crm_notifications','yes');toast('Browser reminders enabled');checkReminders()}else alert('Notification permission was not granted. You can still see due items on the dashboard.')})}
 function checkReminders(){if(!('Notification'in window)||Notification.permission!=='granted'||localStorage.getItem('novaa_crm_notifications')!=='yes')return;let now=new Date(),day=now.toISOString().slice(0,10),minute=now.getHours()+':'+String(now.getMinutes()).padStart(2,'0');[...db.followups.filter(x=>x.status!=='Completed'),...db.tasks.filter(x=>x.status!=='Completed').map(x=>({...x,date:x.due,title:x.title,type:'Task'}))].forEach(x=>{if(x.date===day&&(!x.time||x.time===minute)){let key='novaa_reminded_'+x.id+'_'+day+'_'+(x.time||'day');if(!sessionStorage.getItem(key)){new Notification('NOVAA CRM reminder',{body:(x.title||'Follow-up')+' · '+(x.person||x.related||'')});sessionStorage.setItem(key,'1')}}})}
 function refreshTable(type){let q=$('#search').value.toLowerCase();$('#tablearea').innerHTML=tableFor(type,db[type].filter(r=>Object.values(r).join(' ').toLowerCase().includes(q)))}
-function openModal(type,id=null){activeType=type;editId=id;let c=config[type],r=id?db[type].find(x=>x.id===id):{};$('#modalTitle').textContent=(id?'Edit ':'Add ')+c.singular;$('#formFields').innerHTML=c.fields.map(([key,label,kind,extra])=>{let val=r[key]??'';let control=kind==='select'?`<select class="field" name="${key}">${extra.map(o=>`<option ${val===o?'selected':''}>${o}</option>`).join('')}</select>`:kind==='textarea'?`<textarea class="field" name="${key}">${esc(val)}</textarea>`:`<input class="field" name="${key}" type="${kind}" value="${esc(val)}" ${extra===1?'required':''}>`;return `<label class="${kind==='textarea'?'full':''}">${label}${control}</label>`}).join('');$('#modal').classList.add('show')}
+function openModal(type,id=null){activeType=type;editId=id;let c=config[type],r=id?db[type].find(x=>x.id===id):{};$('#modalTitle').textContent=(id?'Edit ':'Add ')+c.singular;
+if(type==='payments'){
+ const linked=db.clients.find(x=>x.id===r.clientId||normName(x.name)===normName(r.client));
+ const selectedId=linked?.id||'';
+ const clientOptions=db.clients.map(x=>`<option value="${esc(x.id)}" ${x.id===selectedId?'selected':''}>${esc(x.name)}${x.company?' · '+esc(x.company):''}</option>`).join('');
+ $('#formFields').innerHTML=`
+ <label class="full">Select existing client <select class="field" name="clientId" id="paymentClientSelect" required><option value="">Choose a client</option>${clientOptions}</select></label>
+ <label>Client phone <input class="field" id="paymentClientPhone" value="${esc(linked?.phone||'')}" readonly placeholder="Auto-filled from client"></label>
+ <label>Client email <input class="field" id="paymentClientEmail" value="${esc(linked?.email||'')}" readonly placeholder="Auto-filled from client"></label>
+ <label>Project <input class="field" name="project" id="paymentProject" value="${esc(r.project||'')}" placeholder="Auto-filled; you can edit"></label>
+ <label>Invoice number <input class="field" name="invoice" id="paymentInvoice" value="${esc(r.invoice||'')}" placeholder="Auto-filled; you can edit"></label>
+ <label>Payment date <input class="field" name="date" type="date" value="${esc(r.date||'')}" ></label>
+ <label>Amount received (₹) <input class="field" name="amount" type="number" min="0" step="0.01" value="${esc(r.amount||'')}" required></label>
+ <label>Payment method <select class="field" name="method">${['UPI','Bank Transfer','Cash','Card','Other'].map(v=>`<option ${r.method===v?'selected':''}>${v}</option>`).join('')}</select></label>
+ <label>Transaction reference <input class="field" name="reference" value="${esc(r.reference||'')}"></label>
+ <label>Status <select class="field" name="status">${['Received','Pending','Failed','Refunded'].map(v=>`<option ${((r.status||'Received')===v)?'selected':''}>${v}</option>`).join('')}</select></label>
+ <label class="full">Notes <textarea class="field" name="notes">${esc(r.notes||'')}</textarea></label>`;
+ const fillClient=(clientId,keepExisting=false)=>{const cl=db.clients.find(x=>x.id===clientId);$('#paymentClientPhone').value=cl?.phone||'';$('#paymentClientEmail').value=cl?.email||'';if(!cl)return;
+ const projects=db.projects.filter(x=>x.clientId===cl.id||normName(x.client)===normName(cl.name));
+ const invoices=db.invoices.filter(x=>x.clientId===cl.id||normName(x.client)===normName(cl.name));
+ if(!keepExisting||!$('#paymentProject').value)$('#paymentProject').value=projects.length?projects[projects.length-1].name:'';
+ if(!keepExisting||!$('#paymentInvoice').value)$('#paymentInvoice').value=invoices.length?invoices[invoices.length-1].number:'';
+ };
+ $('#paymentClientSelect').addEventListener('change',e=>fillClient(e.target.value,false));
+ if(selectedId)fillClient(selectedId,true);
+}else{
+ $('#formFields').innerHTML=c.fields.map(([key,label,kind,extra])=>{let val=r[key]??'';let control=kind==='select'?`<select class="field" name="${key}">${extra.map(o=>`<option ${val===o?'selected':''}>${o}</option>`).join('')}</select>`:kind==='textarea'?`<textarea class="field" name="${key}">${esc(val)}</textarea>`:`<input class="field" name="${key}" type="${kind}" value="${esc(val)}" ${extra===1?'required':''}>`;return `<label class="${kind==='textarea'?'full':''}">${label}${control}</label>`}).join('');
+}
+$('#modal').classList.add('show')}
 function closeModal(){$('#modal').classList.remove('show')}
-$('#recordForm').addEventListener('submit',e=>{e.preventDefault();let obj=Object.fromEntries(new FormData(e.target).entries());if(activeType==='projects'){obj.progress=Number(obj.progress||0);const clientName=(obj.client||'').trim();if(clientName){let existing=db.clients.find(c=>normName(c.name)===normName(clientName)||normName(c.company)&&normName(c.company)===normName(clientName));let clientData={name:clientName,company:obj.clientCompany||'',phone:obj.clientPhone||'',email:obj.clientEmail||'',website:obj.clientWebsite||'',address:obj.clientAddress||'',industry:obj.clientIndustry||'',notes:'Client details captured from project creation.'};if(existing){Object.keys(clientData).forEach(k=>{if(clientData[k])existing[k]=clientData[k]});}else{existing={id:crypto.randomUUID(),created:new Date().toISOString(),...clientData};db.clients.push(existing);}obj.clientId=existing.id;}delete obj.clientCompany;delete obj.clientPhone;delete obj.clientEmail;delete obj.clientWebsite;delete obj.clientAddress;delete obj.clientIndustry;}if(current==='clientprofile'&&profileClientId&&['quotations','followups'].includes(activeType)){obj.clientId=profileClientId;let linked=db.clients.find(x=>x.id===profileClientId);if(linked){if(activeType==='quotations')obj.client=linked.name;if(activeType==='followups')obj.person=linked.name;}}if(current==='clientprofile'&&profileClientId&&['invoices','payments'].includes(activeType)){let linked=db.clients.find(x=>x.id===profileClientId);if(linked)obj.client=linked.name;}let createdPaymentId=null;if(editId){let i=db[activeType].findIndex(x=>x.id===editId);db[activeType][i]={...db[activeType][i],...obj}}else{const newRecord={id:crypto.randomUUID(),created:new Date().toISOString(),...obj};db[activeType].push(newRecord);if(activeType==='payments'&&obj.status==='Received')createdPaymentId=newRecord.id;}persist();closeModal();toast(activeType==='projects'&&obj.client?'Project saved · client profile created/updated':'Record saved');if(activeType==='clients'&&current==='clientprofile'){profileClientId=editId||db.clients[db.clients.length-1].id;current='clientprofile';$('#crumb').textContent='Client Profile'}render();if(createdPaymentId){printPaymentReceipt(createdPaymentId);toast('Payment saved · receipt opened for PDF');}});
+$('#recordForm').addEventListener('submit',e=>{e.preventDefault();let obj=Object.fromEntries(new FormData(e.target).entries());if(activeType==='payments'){const chosen=db.clients.find(c=>c.id===obj.clientId);if(!chosen){alert('Please select an existing client first.');return}obj.client=chosen.name;obj.clientId=chosen.id;obj.clientPhone=chosen.phone||'';obj.clientEmail=chosen.email||'';delete obj.clientId; }if(activeType==='projects'){obj.progress=Number(obj.progress||0);const clientName=(obj.client||'').trim();if(clientName){let existing=db.clients.find(c=>normName(c.name)===normName(clientName)||normName(c.company)&&normName(c.company)===normName(clientName));let clientData={name:clientName,company:obj.clientCompany||'',phone:obj.clientPhone||'',email:obj.clientEmail||'',website:obj.clientWebsite||'',address:obj.clientAddress||'',industry:obj.clientIndustry||'',notes:'Client details captured from project creation.'};if(existing){Object.keys(clientData).forEach(k=>{if(clientData[k])existing[k]=clientData[k]});}else{existing={id:crypto.randomUUID(),created:new Date().toISOString(),...clientData};db.clients.push(existing);}obj.clientId=existing.id;}delete obj.clientCompany;delete obj.clientPhone;delete obj.clientEmail;delete obj.clientWebsite;delete obj.clientAddress;delete obj.clientIndustry;}if(current==='clientprofile'&&profileClientId&&['quotations','followups'].includes(activeType)){obj.clientId=profileClientId;let linked=db.clients.find(x=>x.id===profileClientId);if(linked){if(activeType==='quotations')obj.client=linked.name;if(activeType==='followups')obj.person=linked.name;}}if(current==='clientprofile'&&profileClientId&&['invoices','payments'].includes(activeType)){let linked=db.clients.find(x=>x.id===profileClientId);if(linked)obj.client=linked.name;}let createdPaymentId=null;if(editId){let i=db[activeType].findIndex(x=>x.id===editId);db[activeType][i]={...db[activeType][i],...obj}}else{const newRecord={id:crypto.randomUUID(),created:new Date().toISOString(),...obj};db[activeType].push(newRecord);if(activeType==='payments'&&obj.status==='Received')createdPaymentId=newRecord.id;}persist();closeModal();toast(activeType==='projects'&&obj.client?'Project saved · client profile created/updated':'Record saved');if(activeType==='clients'&&current==='clientprofile'){profileClientId=editId||db.clients[db.clients.length-1].id;current='clientprofile';$('#crumb').textContent='Client Profile'}render();if(createdPaymentId){printPaymentReceipt(createdPaymentId);toast('Payment saved · receipt opened for PDF');}});
 function editRecord(t,id){openModal(t,id)}function deleteRecord(t,id){if(confirm('Delete this record?')){db[t]=db[t].filter(x=>x.id!==id);persist();render();toast('Record deleted')}}
 function toast(msg){let t=$('#toast');t.textContent=msg;t.style.display='block';setTimeout(()=>t.style.display='none',2200)}
 
